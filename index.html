@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Air Strings</title>
+<style>
+  :root {
+    --bg: #07090c; --ink: #eef2f0; --dim: #97a39f; --line: rgba(255,255,255,.16);
+    --panel: rgba(8,11,14,.74); --go: #4dffa6; --rec: #ff4d5e;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans); overflow: hidden; }
+
+  /* Video and overlay share the same intrinsic aspect ratio and the same
+     object-fit, so overlay pixels line up with video pixels at any size. */
+  #video, #overlay { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #video.mirror { transform: scaleX(-1); }
+  #overlay { pointer-events: none; }
+
+  .hud { transition: opacity .4s; }
+  h1 {
+    position: fixed; z-index: 2; margin: 0;
+    top: max(18px, env(safe-area-inset-top)); left: max(20px, env(safe-area-inset-left));
+    font-size: 17px; font-weight: 600; letter-spacing: -.01em; text-shadow: 0 1px 8px #000;
+  }
+  #hint {
+    position: fixed; z-index: 2; top: 18px; left: 50%; transform: translateX(-50%);
+    font-size: 14px; padding: 7px 14px; border-radius: 6px; background: var(--panel);
+    opacity: 0; transition: opacity .35s; pointer-events: none; white-space: nowrap;
+  }
+  #hint.on { opacity: 1; }
+
+  #controls {
+    position: fixed; z-index: 3; left: 50%; transform: translateX(-50%);
+    bottom: max(18px, env(safe-area-inset-bottom));
+    display: flex; gap: 6px; padding: 6px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 10px;
+  }
+  button, select {
+    font: 500 13px var(--sans); color: var(--ink); background: transparent;
+    border: 1px solid transparent; border-radius: 6px; min-height: 40px; padding: 0 12px;
+    cursor: pointer; white-space: nowrap;
+  }
+  select { background: #12171b; border-color: var(--line); }
+  button:hover { background: rgba(255,255,255,.09); }
+  button[aria-pressed="true"] { background: rgba(77,255,166,.15); color: var(--go); }
+  #rec[aria-pressed="true"] { background: rgba(255,77,94,.2); color: #ff8a95; font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid var(--go); outline-offset: 2px; }
+  kbd { font: 11px var(--mono); color: var(--dim); margin-left: 5px; }
+
+  #panel {
+    position: fixed; z-index: 2; margin: 0;
+    right: max(18px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom));
+    width: 168px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line);
+    font: 12px/1.7 var(--mono); border-radius: 4px; pointer-events: none;
+    display: grid; grid-template-columns: 1fr auto;
+  }
+  #panel dt { color: var(--dim); }
+  #panel dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* Clean performance mode: hide debug HUD; controls fade when idle. */
+  body.clean #panel, body.clean h1 { opacity: 0; }
+  body.clean.idle #controls:not(:focus-within) { opacity: 0; }
+
+  #start {
+    position: fixed; inset: 0; z-index: 10; background: rgba(7,9,12,.94);
+    display: grid; place-items: center; padding: 24px; overflow: auto;
+  }
+  #start .box { width: min(460px, 100%); }
+  #start h2 { font-size: clamp(42px, 11vw, 68px); line-height: 1; letter-spacing: -.045em; font-weight: 650; margin: 0 0 22px; }
+  #start p { color: #b9c4c0; line-height: 1.55; margin: 0 0 24px; font-size: 16px; }
+  .strings { display: grid; gap: 11px; margin: 0 0 28px; }
+  .strings i { height: 2px; border-radius: 2px; background: var(--c); box-shadow: 0 0 12px 1px var(--c); }
+  #go { background: var(--go); color: #03150c; font-size: 16px; font-weight: 600; min-height: 50px; padding: 0 22px; border-radius: 8px; }
+  #go:hover { background: #83ffc1; }
+  #go:disabled { background: #26332d; color: #a9bbb2; cursor: progress; }
+  #msg { min-height: 3em; margin: 18px 0 0 !important; font-size: 14px !important; }
+  #msg.err { color: #ff9ca5; }
+
+  /* Narrow screens: the panel would collide with the toolbar, so stack it above. */
+  @media (max-width: 1060px) {
+    #panel { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 66px); }
+  }
+  @media (max-width: 640px) {
+    kbd { display: none; }
+    #controls { width: calc(100% - 20px); justify-content: center; gap: 2px; bottom: max(10px, env(safe-area-inset-bottom)); }
+    button, select { padding: 0 8px; }
+    #fs { display: none; }
+    #hint { top: 52px; }
+  }
+</style>
+</head>
+<body>
+
+<video id="video" class="mirror" playsinline muted></video>
+<canvas id="overlay" aria-hidden="true"></canvas>
+
+<h1 class="hud">Air Strings</h1>
+<div id="hint" role="status"></div>
+
+<div id="controls" class="hud" hidden>
+  <select id="scale" aria-label="Scale (keys 1 to 4)">
+    <option value="pentatonic">Pentatonic</option>
+    <option value="major">Major</option>
+    <option value="minor">Minor</option>
+    <option value="hirajoshi">Hirajoshi</option>
+  </select>
+  <button id="skel" aria-pressed="true">Skeleton<kbd>S</kbd></button>
+  <button id="mirror" aria-pressed="true">Mirror<kbd>M</kbd></button>
+  <button id="rec" aria-pressed="false"><span id="recLabel">Record</span><kbd>R</kbd></button>
+  <button id="fs">Full screen<kbd>F</kbd></button>
+</div>
+
+<dl id="panel" class="hud" hidden>
+  <dt>FPS</dt><dd id="pFps">–</dd>
+  <dt>Hands</dt><dd id="pHands">0</dd>
+  <dt>Note</dt><dd id="pNote">–</dd>
+</dl>
+
+<div id="start">
+  <div class="box">
+    <h2>Air Strings</h2>
+    <div class="strings" aria-hidden="true">
+      <i style="--c:#ff5d5d"></i><i style="--c:#ffb52e"></i><i style="--c:#4dffa6"></i><i style="--c:#36c8ff"></i><i style="--c:#c07bff"></i>
+    </div>
+    <p>Hold up both hands, palms to the camera. A string joins each pair of matching fingertips. Flick a finger or pull your hands apart to play.</p>
+    <button id="go">Click to start camera + audio</button>
+    <p id="msg" role="status">Video is processed on this device and never uploaded.</p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/tone@15.1.22/build/Tone.js"></script>
+<script type="module">
+/* ====================================================================
+   CONFIG: everything you'd want to tune lives here.
+   Speeds are in PALM LENGTHS PER SECOND (wrist to middle knuckle, about
+   10 cm), not pixels, so they hold at any distance from the camera.
+   ==================================================================== */
+const CFG = {
+  // --- pluck detection ---
+  FLICK_SPEED:   4.5,   // fingertip speed relative to its own palm
+  SPREAD_SPEED:  5.0,   // how fast a fingertip pair must separate
+  SPREAD_DIST:   0.35,  // ...and how far past its resting length (palms)
+  CROSS_SPEED:   3.5,   // speed of another finger cutting through a string
+  DOMINANCE:     0.75,  // flick counts only if >= this x the hand's fastest finger
+  COOLDOWN_MS:   150,   // per string
+  MAX_SPEED_X:   3,     // speed at (threshold x this) = full velocity
+  // --- tracking ---
+  SMOOTH:        0.5,   // landmark lerp: 1 = raw, lower = smoother + laggier
+  LOST_MS:       250,   // keep a hand alive through short tracking dropouts
+  MIN_CONFIDENCE: 0.5,
+  // --- visuals ---
+  VIBRATE_PX:    30,    // peak displacement at 720p
+  VIBRATE_DECAY: 0.13,  // seconds; about 2% is left after 0.5 s
+  DIM:           0.28,  // darkens the video so the strings stand out
+  MAX_CANVAS_W:  1920,
+};
+
+// Pinned on purpose: an unpinned CDN import can break the app overnight.
+const TASKS   = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21';
+const MODEL   = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+
+/* MediaPipe hand landmarks: 0 = wrist, then 4 joints per finger, base to tip.
+   Fingertips: 4 thumb, 8 index, 12 middle, 16 ring, 20 pinky. */
+const TIPS = [4, 8, 12, 16, 20];
+const PALM = [0, 5, 9, 13, 17];          // wrist + knuckles: the rigid part of the hand
+const BONES = [
+  [0,1],[1,2],[2,3],[3,4], [0,5],[5,6],[6,7],[7,8], [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16], [13,17],[17,18],[18,19],[19,20], [0,17],
+];
+
+const COLORS = ['#ff5d5d', '#ffb52e', '#4dffa6', '#36c8ff', '#c07bff'];
+
+/* Audio mapping: string i (thumb to pinky) plays SCALES[scale][i]. */
+const SCALES = {
+  pentatonic: ['C4', 'D4', 'E4', 'G4', 'A4'],
+  major:      ['C4', 'D4', 'E4', 'F4', 'G4'],
+  minor:      ['C4', 'D4', 'Eb4', 'F4', 'G4'],
+  hirajoshi:  ['C4', 'D4', 'Eb4', 'G4', 'Ab4'],
+};
+
+const $ = id => document.getElementById(id);
+const video = $('video'), overlay = $('overlay'), ctx = overlay.getContext('2d');
+const state = { scale: 'pentatonic', skeleton: true, mirror: true, running: false };
+let W = 1280, H = 720, pxScale = 1;      // video size, and canvas px per video px
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const dist  = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/* ==================== AUDIO ==================== */
+let voices = null, master = null;
+
+async function buildAudio() {
+  if (voices) return;
+  // Tone schedules 100 ms ahead by default, which feels laggy on an instrument.
+  Tone.getContext().lookAhead = 0.01;
+
+  master = new Tone.Limiter(-1).toDestination();
+  const reverb = new Tone.Reverb({ decay: 3.2, preDelay: 0.02, wet: 0.3 }).connect(master);
+  const delay  = new Tone.FeedbackDelay({ delayTime: 0.28, feedback: 0.27, wet: 0.17 }).connect(reverb);
+
+  // One Karplus-Strong voice per string, so strings ring over each other.
+  // PluckSynth ignores velocity, so each voice gets its own filter + gain.
+  voices = COLORS.map(() => {
+    const gain   = new Tone.Gain(0).connect(delay);
+    const filter = new Tone.Filter({ type: 'lowpass', frequency: 3000, Q: 0.4 }).connect(gain);
+    const synth  = new Tone.PluckSynth({ attackNoise: 1, dampening: 7000, resonance: 0.99 }).connect(filter);
+    return { synth, filter, gain };
+  });
+  await reverb.ready;
+}
+
+function playNote(i, vel, offset) {
+  const v = voices[i], t = Tone.now() + offset;
+  // vel 0..1 -> loudness (-15..+3 dB) and brightness (lowpass 1.1k..8k Hz)
+  v.gain.gain.setTargetAtTime(Tone.dbToGain(-15 + 18 * vel), t, 0.004);
+  v.filter.frequency.setTargetAtTime(1100 * Math.pow(7.3, vel), t, 0.004);
+  // PluckSynth's delay line works in whole samples and adds a little filter
+  // delay, so it plays flat (A4 by 14 cents). Shorten the period by half a sample.
+  const hz = Tone.Frequency(SCALES[state.scale][i]).toFrequency();
+  v.synth.triggerAttack(1 / (1 / hz - 0.5 / Tone.getContext().sampleRate), t);
+}
+
+/* ==================== HAND TRACKING ==================== */
+let landmarker = null;
+
+async function loadTracker() {
+  if (landmarker) return;
+  const { FilesetResolver, HandLandmarker } = await import(`${TASKS}/vision_bundle.mjs`);
+  const files = await FilesetResolver.forVisionTasks(`${TASKS}/wasm`);
+  const make = delegate => HandLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODEL, delegate },
+    runningMode: 'VIDEO', numHands: 2,
+    minHandDetectionConfidence: CFG.MIN_CONFIDENCE,
+    minHandPresenceConfidence:  CFG.MIN_CONFIDENCE,
+    minTrackingConfidence:      CFG.MIN_CONFIDENCE,
+  });
+  try { landmarker = await make('GPU'); }
+  catch (e) { console.warn('GPU delegate failed, using CPU', e); landmarker = await make('CPU'); }
+}
+
+/* Two persistent hand slots. Hands are matched to slots by wrist proximity
+   instead of MediaPipe's Left/Right label, which can flip mid-gesture (and
+   would twist all five strings for a frame). */
+const newSlot = () => ({ lm: null, seen: -1e9, age: 0, palm: 100, centre: null, tipSpeed: [0,0,0,0,0], fresh: false });
+const slots = [newSlot(), newSlot()];
+
+function assignSlots(dets, now) {
+  const known = slots.map(s => s.lm && now - s.seen < CFG.LOST_MS);
+  const cost  = (s, d) => known[s] ? dist(slots[s].lm[0], d[0]) : 0;
+  if (dets.length === 2) {
+    if (!known[0] && !known[1]) return dets[0][0].x < dets[1][0].x ? dets : [dets[1], dets[0]];
+    return cost(0, dets[0]) + cost(1, dets[1]) <= cost(0, dets[1]) + cost(1, dets[0]) ? dets : [dets[1], dets[0]];
+  }
+  if (dets.length === 1) {
+    const d = dets[0];
+    let s;
+    if (known[0] && known[1]) s = cost(0, d) <= cost(1, d) ? 0 : 1;
+    else if (known[0] || known[1]) s = known[0] ? 0 : 1;
+    else s = d[0].x < W / 2 ? 0 : 1;
+    return s === 0 ? [d, null] : [null, d];
+  }
+  return [null, null];
+}
+
+function updateHand(s, det, now, dt) {
+  s.fresh = false;
+  if (!det) { s.age = 0; s.tipSpeed.fill(0); return; }
+
+  // After a dropout or an implausible jump, snap: a teleport is not a pluck.
+  const snap = !s.lm || s.age === 0 || dist(s.lm[0], det[0]) > s.palm * 1.5;
+  const old = s.lm, oldCentre = s.centre;
+  s.lm = snap ? det : det.map((p, i) => ({
+    x: old[i].x + (p.x - old[i].x) * CFG.SMOOTH,
+    y: old[i].y + (p.y - old[i].y) * CFG.SMOOTH,
+  }));
+  s.centre = {
+    x: PALM.reduce((a, i) => a + s.lm[i].x, 0) / PALM.length,
+    y: PALM.reduce((a, i) => a + s.lm[i].y, 0) / PALM.length,
+  };
+  // Max of palm length and width: stays stable when the hand tilts.
+  const size = Math.max(dist(s.lm[0], s.lm[9]), dist(s.lm[5], s.lm[17]) * 1.2, 12);
+  s.palm = snap ? size : s.palm + (size - s.palm) * 0.2;
+
+  // Fingertip velocity MINUS palm velocity: waving the whole hand reads as ~0.
+  TIPS.forEach((tip, f) => {
+    s.tipSpeed[f] = snap ? 0 : Math.hypot(
+      (s.lm[tip].x - old[tip].x) - (s.centre.x - oldCentre.x),
+      (s.lm[tip].y - old[tip].y) - (s.centre.y - oldCentre.y)) / s.palm / dt;
+  });
+  s.age = snap ? 1 : s.age + 1;
+  s.seen = now;
+  s.fresh = true;
+}
+
+/* ==================== PLUCK DETECTION ==================== */
+const strings = COLORS.map(color => ({
+  color, a: null, b: null, alpha: 0,
+  rest: null, prevDist: null, spreadArmed: true, flickArmed: [true, true], sides: null,
+  lastPluck: -1e9, energy: 0,
+}));
+const ripples = [];
+let lastNote = '–', lastNoteAt = 0;
+
+function resetDetection(s) {
+  s.rest = s.prevDist = s.sides = null;
+  s.spreadArmed = true; s.flickArmed = [true, true];
+}
+
+function detectPlucks(now, dt) {
+  const [A, B] = slots;
+  // Need two consecutive good frames from both hands before speeds mean anything.
+  if (!(A.fresh && B.fresh && A.age > 2 && B.age > 2)) { strings.forEach(resetDetection); return; }
+
+  const palm = (A.palm + B.palm) / 2;
+  const hits = [];
+
+  strings.forEach((s, i) => {
+    const a = A.lm[TIPS[i]], b = B.lm[TIPS[i]];
+    let power = 0;                                   // speed / threshold; >= 1 is a pluck
+    const vote = (speed, threshold) => { power = Math.max(power, speed / threshold); };
+
+    /* 1) SPREAD: the pair's distance crosses (resting length + SPREAD_DIST)
+          while growing faster than SPREAD_SPEED. The resting length follows the
+          real distance slowly, so this works at any hand separation. */
+    const d = dist(a, b) / palm;
+    if (s.rest === null) s.rest = s.prevDist = d;
+    const rate = (d - s.prevDist) / dt;
+    if (s.spreadArmed && rate > CFG.SPREAD_SPEED && d > s.rest + CFG.SPREAD_DIST) {
+      vote(rate, CFG.SPREAD_SPEED);
+      s.spreadArmed = false;                         // one pull = one pluck
+    }
+    if (rate < CFG.SPREAD_SPEED * 0.4) s.spreadArmed = true;
+    s.rest = d < s.rest ? d : s.rest + (d - s.rest) * (1 - Math.exp(-dt / 0.4));
+    s.prevDist = d;
+
+    /* 2) FLICK: this string's own fingertip moves fast relative to its palm.
+          Fires on the rising edge. Neighbours get dragged along by tendons,
+          so only fingers close to the hand's fastest one count. */
+    [A, B].forEach((hand, h) => {
+      const v = hand.tipSpeed[i];
+      if (s.flickArmed[h] && v > CFG.FLICK_SPEED && v >= CFG.DOMINANCE * Math.max(...hand.tipSpeed)) {
+        vote(v, CFG.FLICK_SPEED);
+        s.flickArmed[h] = false;
+      } else if (v < CFG.FLICK_SPEED * 0.6) s.flickArmed[h] = true;
+    });
+
+    /* 3) CROSS: another fingertip cuts through the string. Its signed distance
+          to the line (2D cross product) flips sign between frames, and it lies
+          between the string's ends rather than next to a fingertip. */
+    const ux = b.x - a.x, uy = b.y - a.y, len = Math.hypot(ux, uy) || 1;
+    const sides = [];
+    [A, B].forEach((hand, h) => TIPS.forEach((tip, f) => {
+      if (f === i) return;
+      const p = hand.lm[tip], k = h * 5 + f;
+      const side  = (ux * (p.y - a.y) - uy * (p.x - a.x)) / len / palm;
+      const along = (ux * (p.x - a.x) + uy * (p.y - a.y)) / len / palm;
+      sides[k] = side;
+      const was = s.sides ? s.sides[k] : undefined;
+      if (was !== undefined && was * side < 0 && along > 0.25 && along < len / palm - 0.25) {
+        const speed = Math.abs(side - was) / dt;
+        if (speed > CFG.CROSS_SPEED) vote(speed, CFG.CROSS_SPEED);
+      }
+    }));
+    s.sides = sides;
+
+    if (power >= 1 && now - s.lastPluck >= CFG.COOLDOWN_MS) hits.push({ i, power, a, b });
+  });
+
+  // Simultaneous hits are strummed 18 ms apart, like a pick crossing strings.
+  hits.forEach((hit, n) => pluck(hit, now, n * 0.018));
+}
+
+function pluck({ i, power, a, b }, now, offset) {
+  const s = strings[i];
+  const vel = clamp(0.25 + 0.75 * (power - 1) / (CFG.MAX_SPEED_X - 1), 0.25, 1);
+  s.lastPluck = now;
+  s.energy = vel;
+  playNote(i, vel, offset);
+  lastNote = SCALES[state.scale][i]; lastNoteAt = now;
+  ripples.push({ x: a.x, y: a.y, t: now, vel, color: s.color }, { x: b.x, y: b.y, t: now, vel, color: s.color });
+}
+
+/* ==================== RENDERING ==================== */
+// Landmarks stay in raw camera space; mirroring happens only when drawing.
+const mx = x => state.mirror ? W - x : x;
+
+function fitCanvas() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw) return;
+  const scale = Math.min(Math.min(devicePixelRatio || 1, 2), Math.max(1, CFG.MAX_CANVAS_W / vw));
+  const cw = Math.round(vw * scale), ch = Math.round(vh * scale);
+  if (overlay.width !== cw || overlay.height !== ch) { overlay.width = cw; overlay.height = ch; }
+  W = vw; H = vh; pxScale = scale;
+}
+
+function drawSkeleton(now) {
+  const u = H / 720;
+  for (const s of slots) {
+    if (!s.lm || now - s.seen > CFG.LOST_MS) continue;
+    ctx.strokeStyle = '#ff3040'; ctx.lineWidth = 1.5 * u;
+    ctx.beginPath();
+    for (const [p, q] of BONES) { ctx.moveTo(mx(s.lm[p].x), s.lm[p].y); ctx.lineTo(mx(s.lm[q].x), s.lm[q].y); }
+    ctx.stroke();
+    ctx.fillStyle = '#2bff6a';
+    for (const p of s.lm) { ctx.beginPath(); ctx.arc(mx(p.x), p.y, 3.6 * u, 0, 7); ctx.fill(); }
+  }
+}
+
+function drawString(s, i, now) {
+  if (!s.a || s.alpha < 0.01) return;
+  const u = H / 720, t = now / 1000, since = (now - s.lastPluck) / 1000;
+  const ax = mx(s.a.x), ay = s.a.y, bx = mx(s.b.x), by = s.b.y;
+  const len = Math.hypot(bx - ax, by - ay) || 1;
+  const nx = -(by - ay) / len, ny = (bx - ax) / len;              // unit normal
+
+  // Standing wave, fixed at both ends: decaying pluck + a faint constant hum.
+  const decay = Math.exp(-since / CFG.VIBRATE_DECAY);
+  const amp = Math.min(CFG.VIBRATE_PX * u, len * 0.12) * s.energy * decay;
+  const N = 48;
+  ctx.beginPath();
+  for (let k = 0; k <= N; k++) {
+    const f = k / N;
+    const wave = amp * (Math.sin(Math.PI * f) * Math.cos(since * 75) + 0.45 * Math.sin(3 * Math.PI * f) * Math.cos(since * 128))
+               + 1.3 * u * Math.sin(2 * Math.PI * f) * Math.sin(t * (17 + i * 2.3) + i);
+    const x = ax + (bx - ax) * f + nx * wave, y = ay + (by - ay) * f + ny * wave;
+    k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+
+  // Same path, three strokes: halo, coloured beam, hot white core.
+  const heat = s.energy * decay;
+  ctx.strokeStyle = ctx.shadowColor = s.color;
+  ctx.globalAlpha = s.alpha * (0.2 + 0.25 * heat);
+  ctx.lineWidth = (11 + 10 * heat) * u; ctx.stroke();
+  ctx.globalAlpha = s.alpha;
+  ctx.shadowBlur = (18 + 24 * heat) * u * pxScale;                // shadowBlur ignores transforms
+  ctx.lineWidth = (3.4 + 2 * heat) * u; ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#fff'; ctx.globalAlpha = s.alpha * 0.6;
+  ctx.lineWidth = 1.3 * u; ctx.stroke();
+}
+
+function drawRipples(now) {
+  const u = H / 720;
+  for (let k = ripples.length - 1; k >= 0; k--) {
+    const r = ripples[k], p = (now - r.t) / 450;
+    if (p >= 1) { ripples.splice(k, 1); continue; }
+    const x = mx(r.x), fade = (1 - p) ** 2;
+    ctx.globalAlpha = fade; ctx.strokeStyle = r.color; ctx.lineWidth = 3 * u * (1 - p) + 0.5;
+    ctx.beginPath(); ctx.arc(x, r.y, (8 + 62 * r.vel * Math.sqrt(p)) * u, 0, 7); ctx.stroke();
+    if (p < 0.35) {
+      ctx.globalAlpha = (1 - p / 0.35) * 0.9; ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(x, r.y, (6 + 8 * r.vel) * u, 0, 7); ctx.fill();
+    }
+  }
+}
+
+function render(now, frameDt) {
+  ctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = `rgba(4,6,9,${CFG.DIM})`; ctx.fillRect(0, 0, W, H);
+
+  if (state.skeleton) drawSkeleton(now);
+
+  const both = slots.every(s => s.lm && now - s.seen < CFG.LOST_MS);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = ctx.lineJoin = 'round';
+  strings.forEach((s, i) => {
+    if (both) { s.a = slots[0].lm[TIPS[i]]; s.b = slots[1].lm[TIPS[i]]; }
+    // With a hand gone, the string stays where it was and fades out.
+    s.alpha += ((both ? 1 : 0) - s.alpha) * (1 - Math.exp(-frameDt / (both ? 0.08 : 0.22)));
+    drawString(s, i, now);
+  });
+  drawRipples(now);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+}
+
+/* ==================== MAIN LOOP ==================== */
+let lastVideoTime = -1, lastFrame = 0, fps = 0, lastHud = 0, handsSeen = 0, detectErrors = 0;
+
+function loop(now) {
+  if (!state.running) return;
+  requestAnimationFrame(loop);
+  const frameDt = clamp((now - lastFrame) / 1000, 0.001, 0.25);
+  lastFrame = now;
+  fps += (1 / frameDt - fps) * 0.08;
+  fitCanvas();
+
+  // Rendering runs every rAF; detection only when the camera has a new frame.
+  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    const dt = clamp(video.currentTime - lastVideoTime, 0.008, 0.1);
+    lastVideoTime = video.currentTime;
+    try {
+      const res = landmarker.detectForVideo(video, now);
+      const dets = res.landmarks.slice(0, 2).map(h => h.map(p => ({ x: p.x * W, y: p.y * H })));
+      handsSeen = dets.length;
+      assignSlots(dets, now).forEach((d, i) => updateHand(slots[i], d, now, dt));
+      detectPlucks(now, dt);
+      detectErrors = 0;
+    } catch (e) {
+      console.error(e);
+      if (++detectErrors > 30) return fail('Hand tracking stopped working. Reload the page, and close other GPU-heavy tabs if it happens again.');
+    }
+  }
+
+  render(now, frameDt);
+  if (recorder) composeRecording();
+
+  if (now - lastHud > 150) {
+    lastHud = now;
+    $('pFps').textContent = Math.round(fps);
+    $('pHands').textContent = handsSeen;
+    $('pNote').textContent = now - lastNoteAt < 700 ? lastNote : '–';
+    $('hint').textContent = handsSeen ? 'Show your other hand too' : 'Hold up both hands';
+    $('hint').classList.toggle('on', slots.some(s => now - s.seen > 900));
+    if (recorder) {
+      const sec = Math.floor((now - recStart) / 1000);
+      $('recLabel').textContent = `Stop ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    }
+  }
+}
+
+/* ==================== RECORDING ====================
+   The overlay has no video in it, so each frame is composited (camera +
+   overlay) into an offscreen canvas, and that canvas is what gets recorded. */
+let recorder = null, recStart = 0;
+const recCanvas = document.createElement('canvas'), recCtx = recCanvas.getContext('2d');
+
+function composeRecording() {
+  const w = recCanvas.width, h = recCanvas.height;
+  recCtx.save();
+  if (state.mirror) { recCtx.translate(w, 0); recCtx.scale(-1, 1); }
+  recCtx.drawImage(video, 0, 0, w, h);
+  recCtx.restore();
+  recCtx.drawImage(overlay, 0, 0, w, h);
+}
+
+function toggleRecord() {
+  if (!state.running) return;
+  if (recorder) { recorder.stop(); return; }
+  const type = window.MediaRecorder && ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
+    .find(m => MediaRecorder.isTypeSupported(m));
+  if (!type || !recCanvas.captureStream) { alert('This browser cannot record. Use current Chrome, Edge or Firefox.'); return; }
+
+  recCanvas.width = W; recCanvas.height = H;
+  composeRecording();
+  const audioOut = Tone.getContext().createMediaStreamDestination();
+  Tone.connect(master, audioOut);
+  const picture = recCanvas.captureStream(30);
+  const stream = new MediaStream([...picture.getVideoTracks(), ...audioOut.stream.getAudioTracks()]);
+  const chunks = [];
+  const r = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 8e6, audioBitsPerSecond: 192e3 });
+  r.ondataavailable = e => e.data.size && chunks.push(e.data);
+  r.onstop = () => {
+    Tone.disconnect(master, audioOut);
+    stream.getTracks().forEach(t => t.stop());
+    recorder = null;
+    $('rec').setAttribute('aria-pressed', 'false'); $('recLabel').textContent = 'Record';
+    const url = URL.createObjectURL(new Blob(chunks, { type }));
+    const a = Object.assign(document.createElement('a'), {
+      href: url,
+      download: `air-strings-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${type.includes('mp4') ? 'mp4' : 'webm'}`,
+    });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+  r.start(1000);
+  recorder = r; recStart = performance.now();
+  $('rec').setAttribute('aria-pressed', 'true');
+}
+
+/* ==================== CONTROLS ==================== */
+function setScale(name) { state.scale = name; $('scale').value = name; }
+function toggleSkeleton() {
+  state.skeleton = !state.skeleton;
+  $('skel').setAttribute('aria-pressed', state.skeleton);
+  document.body.classList.toggle('clean', !state.skeleton);
+}
+function toggleMirror() {
+  state.mirror = !state.mirror;
+  $('mirror').setAttribute('aria-pressed', state.mirror);
+  video.classList.toggle('mirror', state.mirror);
+}
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+$('scale').onchange = e => { setScale(e.target.value); e.target.blur(); };
+$('skel').onclick = toggleSkeleton;
+$('mirror').onclick = toggleMirror;
+$('rec').onclick = toggleRecord;
+$('fs').onclick = toggleFullscreen;
+
+addEventListener('keydown', e => {
+  if (!state.running || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === 'SELECT') return;
+  const k = e.key.toLowerCase(), scale = Object.keys(SCALES)[k - 1];
+  if (scale) setScale(scale);
+  else if (k === 's') toggleSkeleton();
+  else if (k === 'm') toggleMirror();
+  else if (k === 'r') toggleRecord();
+  else if (k === 'f') toggleFullscreen();
+});
+
+let idleTimer;
+const wake = () => {
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => document.body.classList.add('idle'), 2500);
+};
+['pointermove', 'pointerdown', 'keydown'].forEach(ev => addEventListener(ev, wake));
+
+/* ==================== STARTUP ==================== */
+async function openCamera() {
+  if (video.srcObject?.getVideoTracks()[0]?.readyState === 'live') return;
+  if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Insecure' });
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } },
+  });
+  video.srcObject = stream;
+  stream.getVideoTracks()[0].onended = () => fail('The camera was disconnected or its permission was revoked. Reconnect it, then try again.');
+  await video.play();
+}
+
+const CAMERA_ERRORS = {
+  NotAllowedError:  "Camera access is blocked. Click the camera icon in the address bar, choose Allow, then try again. If it isn't there, check your system's camera privacy settings.",
+  NotFoundError:    'No camera found. Plug one in, then try again.',
+  NotReadableError: 'The camera is in use by another app (Teams, Zoom, OBS?). Close it, then try again.',
+  Insecure:         'This page needs http://localhost or HTTPS to use the camera. Run "npx serve" in this folder and open the localhost address it prints.',
+};
+
+function fail(text) {
+  state.running = false;
+  if (recorder) recorder.stop();
+  $('start').hidden = false; $('controls').hidden = $('panel').hidden = true;
+  $('hint').classList.remove('on');
+  $('msg').textContent = text; $('msg').className = 'err';
+  $('go').disabled = false; $('go').textContent = 'Try again';
+}
+
+$('go').onclick = async () => {
+  const say = t => { $('msg').className = ''; $('msg').textContent = t; };
+  if (!window.Tone) return fail('The audio library did not load. Check your connection or ad blocker, then reload.');
+  $('go').disabled = true; $('go').textContent = 'Starting…';
+
+  // Must be called directly inside the click, before any await (autoplay policy).
+  const audioReady = Tone.start().then(buildAudio);
+  audioReady.catch(() => {});                        // handled below, after the camera
+
+  say('Waiting for camera permission…');
+  try { await openCamera(); }
+  catch (e) { console.error(e); return fail(CAMERA_ERRORS[e.name] || `The camera could not start (${e.name}).`); }
+
+  try { say('Starting audio…'); await audioReady; }
+  catch (e) { console.error(e); return fail('Audio could not start. Try again, or use current Chrome or Edge.'); }
+
+  try { say('Loading the hand tracking model (first run downloads several MB)…'); await loadTracker(); }
+  catch (e) { console.error(e); return fail('The hand tracking model did not load. Check your connection, then try again.'); }
+
+  $('start').hidden = true; $('controls').hidden = $('panel').hidden = false;
+  slots.forEach((s, i) => { slots[i] = newSlot(); });
+  detectErrors = 0;
+  state.running = true; lastFrame = performance.now();
+  $('go').blur(); wake();
+  requestAnimationFrame(loop);
+};
+</script>
+</body>
+</html>
