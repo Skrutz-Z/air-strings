@@ -2,6 +2,10 @@
 
 Play musical strings in mid-air with your webcam. Air Strings tracks both hands in real time, stretches five glowing strings between matching fingertips, and plays a note when you pluck one.
 
+![Five glowing strings stretched between two hand skeletons, vibrating as each one is plucked](media/demo.gif)
+
+**[Watch the demo with sound](media/demo.mp4)** (16 seconds). It was recorded with the app's own recorder, using simulated hand data instead of a live camera.
+
 Everything is in one `index.html`. There is no build step and nothing to install, and video is processed in the browser, never uploaded.
 
 ## Run it
@@ -32,7 +36,7 @@ Hold both hands up, palms to the camera. Holding still only forms the strings; a
 | Pull your hands apart quickly | Strums all five strings |
 | Swipe a fingertip through another string | Plays the string it crosses |
 
-Faster plucks are louder and brighter.
+Faster plucks are louder and brighter. For cleaner plucks, angle your fingertips toward each other, as in the demo, so the strings fan out instead of overlapping.
 
 ## Controls
 
