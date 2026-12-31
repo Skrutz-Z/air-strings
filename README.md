@@ -6,9 +6,11 @@ Play musical strings in mid-air with your webcam. Air Strings tracks both hands 
 
 **[Watch the demo with sound](media/demo.mp4)** (16 seconds). It was recorded with the app's own recorder, using simulated hand data instead of a live camera.
 
+**[Play it in your browser](https://skrutz-z.github.io/air-strings/)** (needs a webcam; nothing to install)
+
 Everything is in one `index.html`. There is no build step and nothing to install, and video is processed in the browser, never uploaded.
 
-## Run it
+## Run it locally
 
 Browsers only allow camera access on `localhost` or HTTPS, so serve the folder instead of double-clicking the file:
 
